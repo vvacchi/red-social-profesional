@@ -1,0 +1,106 @@
+# ============================================================
+# Centraliza las conexiones a MongoDB, Neo4j y Cassandra.
+# Lee configuración desde variables de entorno o archivo .env
+# ============================================================
+
+import os
+
+# Soporte opcional para archivo .env
+try:
+    from dotenv import load_dotenv
+    load_dotenv()
+except ImportError:
+    pass  # python-dotenv no es obligatorio; se puede usar variables de entorno directas
+
+# -- MongoDB 
+MONGO_URI = os.getenv("MONGO_URI", "mongodb://localhost:27017/")
+MONGO_DB  = os.getenv("MONGO_DB",  "nombre_db")
+
+# -- Neo4j Aura 
+NEO4J_URI  = os.getenv("NEO4J_URI",  "uri_neo4j")
+NEO4J_USER = os.getenv("NEO4J_USER", "user")
+NEO4J_PASS = os.getenv("NEO4J_PASS", "password")
+
+# -- Cassandra 
+CASS_HOST     = os.getenv("CASSANDRA_HOST",     "127.0.0.1")
+CASS_PORT     = int(os.getenv("CASSANDRA_PORT", "9042"))
+CASS_KEYSPACE = os.getenv("CASSANDRA_KEYSPACE", "red_social")
+CASS_USER     = os.getenv("CASSANDRA_USER",     None)
+CASS_PASS     = os.getenv("CASSANDRA_PASS",     None)
+
+# -- Singletons 
+_mongo_client  = None
+_neo4j_driver  = None
+_cass_session  = None
+
+
+def get_mongo():
+    """Devuelve la base de datos MongoDB (singleton)."""
+    global _mongo_client
+    if _mongo_client is None:
+        from pymongo import MongoClient
+        _mongo_client = MongoClient(MONGO_URI, serverSelectionTimeoutMS=5000)
+        # Verificar conectividad
+        _mongo_client.server_info()
+    return _mongo_client[MONGO_DB]
+
+
+def get_neo4j():
+    """Devuelve el driver de Neo4j Aura (singleton)."""
+    global _neo4j_driver
+    if _neo4j_driver is None:
+        from neo4j import GraphDatabase
+        _neo4j_driver = GraphDatabase.driver(
+            NEO4J_URI, auth=(NEO4J_USER, NEO4J_PASS)
+        )
+        _neo4j_driver.verify_connectivity()
+    return _neo4j_driver
+
+
+def get_cassandra():
+    """
+    Devuelve la sesión de Cassandra (singleton).
+    Configurada para Docker local en Windows:
+      - WhiteListRoundRobinPolicy evita el error 'Unable to retrieve routing information'
+      - protocol_version=4 compatible con Cassandra 4.x
+    """
+    global _cass_session
+    if _cass_session is None:
+        from cassandra.cluster import Cluster, ExecutionProfile, EXEC_PROFILE_DEFAULT
+        from cassandra.policies import WhiteListRoundRobinPolicy, ConstantReconnectionPolicy
+        from cassandra.auth import PlainTextAuthProvider
+        from cassandra import ConsistencyLevel
+
+        profile = ExecutionProfile(
+            load_balancing_policy=WhiteListRoundRobinPolicy([CASS_HOST]),
+            consistency_level=ConsistencyLevel.LOCAL_ONE
+        )
+
+        auth = None
+        if CASS_USER and CASS_PASS:
+            auth = PlainTextAuthProvider(username=CASS_USER, password=CASS_PASS)
+
+        cluster = Cluster(
+            contact_points=[CASS_HOST],
+            port=CASS_PORT,
+            execution_profiles={EXEC_PROFILE_DEFAULT: profile},
+            protocol_version=4,
+            reconnection_policy=ConstantReconnectionPolicy(delay=5, max_attempts=3),
+            auth_provider=auth
+        )
+        _cass_session = cluster.connect(CASS_KEYSPACE)
+    return _cass_session
+
+
+def cerrar_todo():
+    """Cierra todas las conexiones al salir de la aplicación."""
+    global _mongo_client, _neo4j_driver, _cass_session
+    if _mongo_client:
+        _mongo_client.close()
+        _mongo_client = None
+    if _neo4j_driver:
+        _neo4j_driver.close()
+        _neo4j_driver = None
+    if _cass_session:
+        _cass_session.cluster.shutdown()
+        _cass_session = None
